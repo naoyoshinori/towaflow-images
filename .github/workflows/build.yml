@@ -1,0 +1,240 @@
+name: Build and publish images
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      runner_version:
+        description: "towaflow-runner version (without leading v); defaults to repository default"
+        required: false
+        default: ""
+      runtime_version:
+        description: "towaflow-runtime version (without leading v); defaults to repository default"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DEFAULT_RUNTIME_VERSION: "0.1.0"
+  DEFAULT_RUNNER_VERSION: "0.1.0"
+  BASE_IMAGE: ghcr.io/naoyoshinori/towaflow-base
+  ANTIGRAVITY_IMAGE: ghcr.io/naoyoshinori/towaflow-antigravity
+
+jobs:
+  resolve-versions:
+    name: Resolve package versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      runtime_version: ${{ steps.versions.outputs.runtime_version }}
+      runner_version: ${{ steps.versions.outputs.runner_version }}
+      minor_tag: ${{ steps.versions.outputs.minor_tag }}
+    steps:
+      - id: versions
+        env:
+          INPUT_RUNNER_VERSION: ${{ github.event.inputs.runner_version }}
+          INPUT_RUNTIME_VERSION: ${{ github.event.inputs.runtime_version }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+
+          def clean(val: str, fallback: str) -> str:
+              v = (val or "").strip().lstrip("v")
+              return v or fallback
+
+          runner = clean(
+              os.environ.get("INPUT_RUNNER_VERSION") or "",
+              os.environ["DEFAULT_RUNNER_VERSION"],
+          )
+          runtime = clean(
+              os.environ.get("INPUT_RUNTIME_VERSION") or "",
+              os.environ["DEFAULT_RUNTIME_VERSION"],
+          )
+          m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", runner)
+          if not m:
+              raise SystemExit(f"runner_version must be SemVer X.Y.Z, got: {runner!r}")
+          if not re.fullmatch(r"\d+\.\d+\.\d+", runtime):
+              raise SystemExit(f"runtime_version must be SemVer X.Y.Z, got: {runtime!r}")
+          minor_tag = f"{m.group(1)}.{m.group(2)}"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"runtime_version={runtime}\n")
+              fh.write(f"runner_version={runner}\n")
+              fh.write(f"minor_tag={minor_tag}\n")
+          print(f"Resolved versions: runtime={runtime}, runner={runner}, minor={minor_tag}")
+          PY
+
+  build-and-smoke:
+    name: Build & smoke (${{ matrix.arch }})
+    needs: resolve-versions
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build towaflow-base for local smoke (${{ matrix.arch }})
+        uses: docker/build-push-action@v6
+        with:
+          context: ./base
+          file: ./base/Dockerfile
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: towaflow-base:ci-${{ matrix.arch }}
+          build-args: |
+            TOWAFLOW_RUNTIME_VERSION=${{ needs.resolve-versions.outputs.runtime_version }}
+            TOWAFLOW_RUNNER_VERSION=${{ needs.resolve-versions.outputs.runner_version }}
+          cache-from: type=gha,scope=base-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=base-${{ matrix.arch }}
+
+      - name: Smoke test towaflow-base (${{ matrix.arch }})
+        run: bash scripts/smoke-base.sh "towaflow-base:ci-${{ matrix.arch }}"
+
+      - name: Build towaflow-antigravity for local smoke (${{ matrix.arch }})
+        run: |
+          DOCKER_BUILDKIT=1 docker build \
+            --build-arg "BASE_REF=towaflow-base:ci-${{ matrix.arch }}" \
+            -t "towaflow-antigravity:ci-${{ matrix.arch }}" \
+            ./antigravity
+
+      - name: Smoke test towaflow-antigravity (${{ matrix.arch }})
+        run: bash scripts/smoke-antigravity.sh "towaflow-antigravity:ci-${{ matrix.arch }}"
+
+      - name: Push towaflow-base by digest (${{ matrix.arch }})
+        id: push-base
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./base
+          file: ./base/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            TOWAFLOW_RUNTIME_VERSION=${{ needs.resolve-versions.outputs.runtime_version }}
+            TOWAFLOW_RUNNER_VERSION=${{ needs.resolve-versions.outputs.runner_version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.resolve-versions.outputs.runner_version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.description=Base container image for TowaFlow with towaflow-runner.
+          outputs: type=image,name=${{ env.BASE_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=base-${{ matrix.arch }}
+
+      - name: Push towaflow-antigravity by digest (${{ matrix.arch }})
+        id: push-antigravity
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./antigravity
+          file: ./antigravity/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            BASE_REF=${{ env.BASE_IMAGE }}@${{ steps.push-base.outputs.digest }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.resolve-versions.outputs.runner_version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.description=TowaFlow base container image with the Antigravity CLI (agy) preinstalled.
+          outputs: type=image,name=${{ env.ANTIGRAVITY_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=antigravity-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=antigravity-${{ matrix.arch }}
+
+      - name: Record image digests (${{ matrix.arch }})
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p /tmp/digests/base /tmp/digests/antigravity
+          printf '%s\n' "${{ steps.push-base.outputs.digest }}" > "/tmp/digests/base/${{ matrix.arch }}"
+          printf '%s\n' "${{ steps.push-antigravity.outputs.digest }}" > "/tmp/digests/antigravity/${{ matrix.arch }}"
+
+      - name: Upload digest artifacts (${{ matrix.arch }})
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/
+          retention-days: 1
+
+  publish-manifests:
+    name: Publish multi-arch manifests
+    needs:
+      - resolve-versions
+      - build-and-smoke
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download digest artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digests-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Assemble and push multi-arch manifests
+        env:
+          RUNNER_VERSION: ${{ needs.resolve-versions.outputs.runner_version }}
+          MINOR_TAG: ${{ needs.resolve-versions.outputs.minor_tag }}
+        run: |
+          set -euo pipefail
+          BASE_AMD64="$(cat /tmp/digests/base/amd64)"
+          BASE_ARM64="$(cat /tmp/digests/base/arm64)"
+          AGY_AMD64="$(cat /tmp/digests/antigravity/amd64)"
+          AGY_ARM64="$(cat /tmp/digests/antigravity/arm64)"
+
+          docker buildx imagetools create \
+            -t "${BASE_IMAGE}:${RUNNER_VERSION}" \
+            -t "${BASE_IMAGE}:${MINOR_TAG}" \
+            -t "${BASE_IMAGE}:latest" \
+            "${BASE_IMAGE}@${BASE_AMD64}" \
+            "${BASE_IMAGE}@${BASE_ARM64}"
+
+          docker buildx imagetools create \
+            -t "${ANTIGRAVITY_IMAGE}:${RUNNER_VERSION}" \
+            -t "${ANTIGRAVITY_IMAGE}:${MINOR_TAG}" \
+            -t "${ANTIGRAVITY_IMAGE}:latest" \
+            "${ANTIGRAVITY_IMAGE}@${AGY_AMD64}" \
+            "${ANTIGRAVITY_IMAGE}@${AGY_ARM64}"
+
+          docker buildx imagetools inspect "${BASE_IMAGE}:${RUNNER_VERSION}"
+          docker buildx imagetools inspect "${ANTIGRAVITY_IMAGE}:${RUNNER_VERSION}"
