@@ -89,7 +89,7 @@ RUN python -m playwright install --with-deps chromium \
 # Non-root `towaflow` user (reusing UID/GID 1000 from the base `node` user cleanly, no sudo).
 # Also preserve `~/.local/bin` and `/opt/venv/bin` on PATH for login shells (`bash -lc`) via `/etc/profile.d/`.
 RUN git config --system --add safe.directory '*' \
-    && printf 'export VIRTUAL_ENV=/opt/venv\nexport PATH="${HOME:-/home/towaflow}/.local/bin:/opt/venv/bin:$PATH"\n' \
+    && printf 'export VIRTUAL_ENV=/opt/venv\nexport AGENT_ENV_DOC=/etc/agent-env.md\nexport PATH="${HOME:-/home/towaflow}/.local/bin:/opt/venv/bin:$PATH"\n' \
         > /etc/profile.d/towaflow-venv.sh \
     && chmod 0644 /etc/profile.d/towaflow-venv.sh \
     && groupmod -n towaflow node \
@@ -97,7 +97,8 @@ RUN git config --system --add safe.directory '*' \
     && mkdir -p /home/towaflow/.local/bin /workspace /mnt \
     && chown -R towaflow:towaflow /home/towaflow /workspace /mnt
 
-COPY --chown=towaflow:towaflow --chmod=0644 container-readme.md /home/towaflow/README.md
+ENV AGENT_ENV_DOC=/etc/agent-env.md
+COPY --chown=root:root --chmod=0644 agent-env.md /etc/agent-env.md
 
 USER towaflow
 WORKDIR /home/towaflow

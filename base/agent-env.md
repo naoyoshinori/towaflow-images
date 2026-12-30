@@ -1,14 +1,14 @@
-# TowaFlow Container Environment
+# TowaFlow Container Environment (`/etc/agent-env.md`)
 
 ## User & Permissions
 
 - You run as the non-root user `towaflow` (UID/GID `1000`, no `sudo`).
-- System directories and `/opt/venv` are read-only; `/home/towaflow` and `/workspace` are writable.
+- System directories and `/opt/venv` are read-only; `/home/towaflow`, `/workspace`, and `/mnt` are writable.
 
 ## Working Directories
 
 - `/workspace`: Standard host project mount point when configured in `compose.yaml` (`working_dir: /workspace`).
-- `/home/towaflow`: Writable container home and default `WORKDIR` when running without host mounts.
+- `/home/towaflow`: Writable container home (persisted via a fixed-name Docker volume such as `towaflow-agent-home`) and default `WORKDIR` when running without host mounts.
 
 ## Preinstalled Toolchain
 

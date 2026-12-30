@@ -3,7 +3,7 @@ set -euo pipefail
 
 IMAGE="${1:?usage: smoke-base.sh <image>}"
 
-echo "==> Checking user, UID/GID, workdir, /workspace, /mnt, README.md, PATH, and absence of sudo"
+echo "==> Checking user, UID/GID, workdir, /workspace, /mnt, /etc/agent-env.md, PATH, and absence of sudo"
 docker run --rm --entrypoint bash "${IMAGE}" -lc '
 set -euo pipefail
 test "$(id -u)" = "1000"
@@ -14,8 +14,9 @@ test -d /workspace
 test "$(stat -c %U:%G /workspace)" = "towaflow:towaflow"
 test -d /mnt
 test -d /home/towaflow/.local/bin
-test -r /home/towaflow/README.md
-test "$(stat -c %U:%G /home/towaflow/README.md)" = "towaflow:towaflow"
+test -r /etc/agent-env.md
+test "$(stat -c %U:%G /etc/agent-env.md)" = "root:root"
+test "${AGENT_ENV_DOC}" = "/etc/agent-env.md"
 case ":${PATH}:" in
   *:/home/towaflow/.local/bin:/opt/venv/bin:*) ;;
   *) echo "ERROR: login PATH missing /home/towaflow/.local/bin:/opt/venv/bin: ${PATH}" >&2; exit 1 ;;
