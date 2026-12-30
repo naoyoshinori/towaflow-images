@@ -58,7 +58,7 @@ Forward provider API keys from your host environment by listing them in both `se
 Because TowaFlow runs `towaflow-runner` non-interactively, sign in once into the shared named volume from your terminal:
 
 ```bash
-docker run --rm -it   -v towaflow-agent-home:/home/towaflow   --entrypoint bash   ghcr.io/naoyoshinori/towaflow-antigravity:0.1   -lc "agy auth login"
+docker run --rm -it   -v towaflow-agent-home:/home/towaflow   --entrypoint bash   ghcr.io/naoyoshinori/towaflow-antigravity:0.1   -lc "agy login --no-browser"
 ```
 
 Open the printed URL in your host browser and complete login. Credentials persist inside `towaflow-agent-home` across container restarts, Workspace recreations, and image upgrades.
